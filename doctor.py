@@ -10,6 +10,7 @@ Usage:
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,9 @@ import urllib.request
 from pathlib import Path
 
 import claude_billing
+import path_map
 from config import QUEUE_FILE, VAULT_PATH
+from queue_manager import CWD_RE, OPEN_TASK_RE, QUEUE_SECTION_RE
 
 # ── ANSI colours (stripped on non-TTY) ────────────────────────────────────────
 
@@ -397,6 +400,90 @@ def check_queue_file() -> CheckResult:
         fix_hint="Will be created automatically on first run",
         fix_fn=_fix,
     )
+
+
+def _path_map_findings(raw: str) -> tuple[list[str], tuple]:
+    """Collect warnings about ORCH_PATH_MAP entries, allowed roots and open queue lines."""
+    findings: list[str] = []
+    mapping = path_map.parse_path_map(raw)
+    kept = set(mapping)
+    for entry in filter(None, (e.strip() for e in raw.split(";"))):
+        source, _, destination = entry.partition("=")
+        if (source.strip(), destination.strip()) not in kept:
+            findings.append(f"Eintrag ignoriert (kaputt): {entry[:60]}")
+    for source, destination in mapping:
+        # normalise like localize() does when resolving (backslashes, doubled slashes)
+        if not Path(path_map._normalize_posix(destination)).is_dir():
+            findings.append(f"Ziel fehlt: {destination} (fuer {source})")
+    return findings, mapping
+
+
+def _path_map_posix_findings(mapping: tuple) -> tuple[list[str], list[str]]:
+    """POSIX only: (warnings, notes). Open queue cwd tags no entry covers warn; roots without entry are only noted."""
+    findings: list[str] = []
+    unmapped_roots: list[str] = []
+    for root in filter(None, (r.strip() for r in os.environ.get("ALLOWED_CWD_ROOTS", "").split(";"))):
+        if path_map.is_windows_absolute(root) and path_map.localize(root, mapping, posix=True) == root:
+            unmapped_roots.append(root)
+    try:
+        content = QUEUE_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return findings, unmapped_roots
+    # only the "## Queue" section counts, same boundary as the orchestrator's queue parser
+    section = QUEUE_SECTION_RE.search(content)
+    if not section:
+        return findings, unmapped_roots
+    first_line = content.count("\n", 0, section.start(1)) + 1
+    for number, line in enumerate(section.group(1).splitlines(), first_line):
+        # same open-task detection as the orchestrator (unindented, trailing comment stripped)
+        task_match = OPEN_TASK_RE.match(line)
+        if not task_match:
+            continue
+        match = CWD_RE.search(task_match.group(1))
+        cwd = ((match.group(1) or match.group(2)) if match else "") or ""
+        cwd = cwd.strip()
+        if (path_map.is_windows_absolute(cwd) or re.match(r"/[a-zA-Z]/", cwd)) and (
+            path_map.localize(cwd, mapping, posix=True) == cwd
+        ):
+            findings.append(f"Zeile {number}: cwd ohne Zuordnung: {cwd}")
+    return findings, unmapped_roots
+
+
+def check_path_map(posix: bool | None = None) -> CheckResult:
+    """ORCH_PATH_MAP self-check (Windows to Linux path mapping)."""
+    label = "Path map"
+    posix = os.name != "nt" if posix is None else posix
+    raw = os.environ.get("ORCH_PATH_MAP", "").strip()
+    findings, mapping = _path_map_findings(raw)
+    unmapped_roots: list[str] = []
+    if posix:
+        extra, unmapped_roots = _path_map_posix_findings(mapping)
+        findings += extra
+        if not mapping and unmapped_roots:
+            findings.append(
+                f"keine Zuordnung gesetzt — {len(unmapped_roots)} Windows-Wurzel(n) geben unter Linux keine Freigabe"
+            )
+    elif raw:
+        findings.append(
+            "ORCH_PATH_MAP ist unter Windows gesetzt — pwsh-Skripte wuerden auf Linux-Pfade zeigen; nur im Container setzen"
+        )
+    if findings:
+        shown = "; ".join(findings[:5]) + (f"; +{len(findings) - 5} weitere" if len(findings) > 5 else "")
+        hint = (
+            "ORCH_PATH_MAP in .env pruefen (Format: D:/pfad=/linux/pfad;...)"
+            if posix
+            else "ORCH_PATH_MAP aus der Windows-.env bzw. Umgebung entfernen"
+        )
+        return CheckResult(WARN, label, shown, fix_hint=hint)
+    if not mapping:
+        if posix:
+            return CheckResult(PASS, label, "keine Zuordnung, keine Windows-Wurzeln konfiguriert")
+        return CheckResult(PASS, label, "keine Zuordnung (Windows-Betrieb)")
+    message = f"{len(mapping)} Eintraege, Ziele vorhanden"
+    if unmapped_roots:
+        names = ", ".join(r[:40] for r in unmapped_roots[:3]) + (", ..." if len(unmapped_roots) > 3 else "")
+        message += f"; {len(unmapped_roots)} Wurzel(n) ohne Zuordnung — unter Linux bewusst ohne Freigabe: {names}"
+    return CheckResult(PASS, label, message)
 
 
 def check_telegram_bot() -> CheckResult:
@@ -888,6 +975,7 @@ def run_doctor(fix: bool = False, yes: bool = False) -> bool:
         check_cclimits(),
         check_vault_path(),
         check_queue_file(),
+        check_path_map(),
         check_telegram_bot(),
         check_env_file(),
         check_skills(),

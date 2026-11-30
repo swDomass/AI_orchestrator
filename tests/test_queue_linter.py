@@ -1,6 +1,5 @@
 """Tests for queue_linter.py — validates queue files without executing tasks."""
 
-import sys
 from unittest.mock import patch
 
 import pytest
@@ -459,11 +458,6 @@ def test_verify_script_missing_flagged_without_cwd(tmp_path, monkeypatch):
     assert "Prozess-cwd" in msg
 
 
-@pytest.mark.skipif(
-    sys.platform != "win32",
-    reason="Backslash als Pfadtrenner (#verify:scripts\\check.ps1) — auf POSIX ist '\\' "
-    "ein Dateinamenszeichen, der Pfad löst nie zu scripts/check.ps1 auf",
-)
 def test_verify_script_missing_flagged_with_cwd_tag(tmp_path, monkeypatch):
     """The real incident: cwd: points at a real, existing directory (e.g. the
     haus-repo), but the #verify: script the task actually needs lives elsewhere."""
@@ -484,8 +478,10 @@ def test_verify_script_present_is_clean(tmp_path, monkeypatch):
     monkeypatch.setattr("queue_manager.ALLOWED_CWD_ROOTS", [])
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "check.ps1").write_text("exit 0", encoding="utf-8")
-    content = f"## Queue\n- [ ] Brief cwd:{project} #verify:check.ps1 #every:24h\n"
+    scripts = project / "scripts"
+    scripts.mkdir()
+    (scripts / "check.ps1").write_text("exit 0", encoding="utf-8")
+    content = f"## Queue\n- [ ] Brief cwd:{project} #verify:scripts\\check.ps1 #every:24h\n"
     findings = lint_queue(content)
     assert "verify_script_missing" not in _codes(findings)
     assert findings == []

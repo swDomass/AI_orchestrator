@@ -1,6 +1,9 @@
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from path_map import parse_path_map
 
 with patch("config._load_dotenv"):
     import queue_healing
@@ -40,6 +43,30 @@ def test_extract_cwd_converts_git_bash_path(tmp_path, monkeypatch):
     task = f"Review code cwd:{bash_path} #tool:review-loop"
 
     assert queue_manager.extract_cwd(task) == str(project_dir.resolve())
+
+
+def test_extract_cwd_localizes_windows_path_before_validation(tmp_path, monkeypatch):
+    project_dir = tmp_path / "Projekt mit Umlaut ä"
+    project_dir.mkdir()
+    destination = tmp_path.as_posix().removeprefix(tmp_path.drive)
+    mapping = parse_path_map(rf"D:\programmieren={destination}")
+    monkeypatch.setattr(queue_manager.config, "PATH_MAP", mapping)
+    monkeypatch.setattr(queue_manager, "_IS_POSIX", True)
+    monkeypatch.setattr(queue_manager, "ALLOWED_CWD_ROOTS", [Path(destination)])
+
+    task = r'Fix bug cwd:"d:\Programmieren\Projekt mit Umlaut ä" #codex'
+    assert queue_manager.extract_cwd(task) == str(project_dir.resolve())
+    assert queue_manager.extract_cwd(r"Fix bug cwd:D:\programmieren\missing") is None
+
+
+def test_extract_cwd_warns_about_unmapped_windows_path(monkeypatch, caplog, capsys):
+    monkeypatch.setattr(queue_manager, "_IS_POSIX", True)
+    monkeypatch.setattr(queue_manager, "ALLOWED_CWD_ROOTS", [])
+
+    with caplog.at_level("WARNING", logger="queue_manager"):
+        assert queue_manager.extract_cwd(r"Fix bug cwd:D:\unmapped\project") is None
+    assert "kein Eintrag in ORCH_PATH_MAP" in caplog.text
+    assert capsys.readouterr().out == ""
 
 
 def test_extract_cwd_supports_spaces(tmp_path, monkeypatch):

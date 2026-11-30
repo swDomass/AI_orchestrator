@@ -143,6 +143,8 @@ if not os.environ.get("_ORCH_TEST_DISABLE_MEMORY_DOCS_ISOLATION"):
 # A picker set in .env would make every test with `with_opencode` start the real
 # oc_pick_model.py (a probe call). "" is falsy in config and blocks _load_dotenv.
 os.environ["OPENCODE_MODEL_PICKER"] = ""
+# Exercise path mapping only in tests that opt in explicitly.
+os.environ["ORCH_PATH_MAP"] = ""
 # Same for the timeouts: tests pin the defaults (120 / 600), a .env or shell value
 # would turn them red. "" -> _parse_int_env falls back to the default.
 os.environ["OPENCODE_PICKER_TIMEOUT_SEC"] = ""

@@ -386,3 +386,7 @@ success paths, i.e. after finalization and after the `#verify:` outcome check. A
 inspects artefacts that the commit removes from the tree, so it must run first; and a red
 `#verify:` means the run reported success without producing the result, which must not be
 committed. No `#verify:` tag yields `VerifyOutcome().ok == True`, so one branch covers both.
+
+## One environment variable, two parsers, a parity test (`ORCH_PATH_MAP`, 2026-11-30)
+
+When one setting must be read by two runtimes (Python orchestrator, PowerShell vault scripts), keep **one source** (the environment variable, inherited by child processes, absent on Windows so behaviour stays bit-identical) and **two small parsers** that are twins: `path_map.localize` and `Resolve-OrchPath` in `orch_pfade.ps1`. Drift is caught by a shared case table run through both (`tests/test_path_map.py`, `tests/test_path_map_pwsh_parity.py`, `test_orch_pfade.ps1`). Safety rules: unmapped Windows roots are rejected under POSIX, never reinterpreted as relative paths; `ALLOWED_CWD_ROOTS` never becomes empty (empty = allow all). Pin dependency: every `#verify:` entry script declares `# verify-depends: orch_pfade.ps1`, so a helper change invalidates the hash pin.

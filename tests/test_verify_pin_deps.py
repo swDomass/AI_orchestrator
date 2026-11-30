@@ -9,6 +9,7 @@ review pass; the internal round had rated the same observation as marginal.
 The tests produce the violation instead of asserting the guard exists.
 """
 
+import hashlib
 import shutil
 import sys
 from pathlib import Path
@@ -53,6 +54,22 @@ def test_dependency_is_pinned(scripts):
     dep_path, dep_digest = pin.deps[0]
     assert Path(dep_path).name == "logic.ps1"
     assert dep_digest is not None
+
+
+def test_multiple_dependency_lines_are_pinned(scripts):
+    wrapper = WRAPPER.replace(
+        "# verify-depends: logic.ps1",
+        "# verify-depends: logic.ps1\n# verify-depends: paths.ps1",
+    )
+    (scripts / "wrapper.ps1").write_text(wrapper, encoding="utf-8")
+    paths = scripts / "paths.ps1"
+    paths.write_text("# shared lookup\n", encoding="utf-8")
+
+    pin = _pin(scripts)
+    assert pin.deps == tuple(
+        (str(dep), hashlib.sha256(dep.read_bytes()).hexdigest())
+        for dep in (scripts / "logic.ps1", paths)
+    )
 
 
 def test_tampered_dependency_is_refused(scripts):

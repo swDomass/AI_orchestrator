@@ -9,12 +9,44 @@ so it catches that class of failure regardless of the cause.
 
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
 
 import orchestrator
+import queue_manager
+from path_map import parse_path_map
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        pytest.param(r"d:\Vault\scripts\check.ps1", "/mnt/vault/scripts/check.ps1", id="mapped"),
+        pytest.param(r"scripts\check.ps1", "/task/scripts/check.ps1", id="relative"),
+        pytest.param(r"D:\unmapped\check.ps1", r"D:\unmapped\check.ps1", id="unmapped-drive"),
+        pytest.param("D:/unmapped/check.ps1", "D:/unmapped/check.ps1", id="unmapped-forward-slash"),
+        pytest.param(r"\\server\share\check.ps1", r"\\server\share\check.ps1", id="unmapped-unc"),
+        pytest.param(r"\check.ps1", r"/task/\check.ps1", id="windows-drive-root-relative"),
+        pytest.param(r"/scripts/with\backslash.ps1", r"/scripts/with\backslash.ps1", id="linux"),
+    ],
+)
+def test_resolve_verify_path_on_posix(source, expected, monkeypatch):
+    monkeypatch.setattr(orchestrator, "_IS_POSIX", True)
+    monkeypatch.setattr(orchestrator, "Path", PurePosixPath)
+    monkeypatch.setattr(queue_manager, "_IS_POSIX", True)
+    monkeypatch.setattr(queue_manager.config, "PATH_MAP", parse_path_map(r"D:\Vault=/mnt/vault"))
+
+    assert orchestrator._resolve_verify_path(source, "/task") == PurePosixPath(expected)
+
+
+def test_resolve_verify_path_normalizes_relative_path_without_mapping(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_IS_POSIX", True)
+    monkeypatch.setattr(orchestrator, "Path", PurePosixPath)
+
+    assert orchestrator._resolve_verify_path(r"scripts\check.py", None) == PurePosixPath(
+        "scripts/check.py"
+    )
 
 
 @pytest.fixture
@@ -434,6 +466,22 @@ def test_missing_script_sets_the_missing_flag(calls, tmp_path):
     assert outcome.missing is True
     assert "Konfigurationsfehler" in outcome.note
     assert "Prüfskript nicht gefunden" in outcome.note
+
+
+def test_unmapped_windows_verify_is_missing(calls, tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "_IS_POSIX", True)
+    script = r"D:\unmapped\check.ps1"
+    task = f"Task #verify:{script}"
+    cwd = str(tmp_path)
+
+    pin = orchestrator._pin_verify_script(task, cwd)
+    assert pin.path == Path(script)
+    assert pin.digest is None
+    outcome = orchestrator._verify_task_result(task, cwd, "claude", pin=pin)
+    assert outcome.missing and not outcome.ok
+    passed, detail = orchestrator._run_verify_script(script, cwd, pin=pin)
+    assert not passed
+    assert f"Skript nicht gefunden: {script}" in detail
 
 
 def test_missing_script_alarm_names_the_resolved_path_and_cwd(calls, tmp_path):

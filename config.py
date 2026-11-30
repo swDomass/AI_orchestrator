@@ -3,6 +3,8 @@ import re
 import sys
 from pathlib import Path
 
+import path_map
+
 
 def _normalize_dotenv_value(value: str) -> str:
     """Strip surrounding quotes and trailing comments from .env values."""
@@ -36,6 +38,7 @@ def _load_dotenv() -> None:
 
 
 _load_dotenv()
+PATH_MAP = path_map.parse_path_map(os.environ.get("ORCH_PATH_MAP"))
 
 # --- Paths (override via env vars or .env) ---
 VAULT_PATH = Path(os.getenv("ORCH_VAULT_PATH", ""))
@@ -588,12 +591,16 @@ NOTIFY_ON_ALL_PROVIDERS_EXHAUSTED = True
 # Allowed root directories for cwd: tags (empty list = allow all).
 # When set, only tasks with cwd paths under these roots will be executed.
 # Example: ALLOWED_CWD_ROOTS = [Path("D:/programmieren"), Path("C:/projects")]
-_env_cwd_roots = os.getenv("ALLOWED_CWD_ROOTS", "")
-ALLOWED_CWD_ROOTS: list[Path] = (
-    [Path(p.strip()) for p in _env_cwd_roots.split(";") if p.strip()]
-    if _env_cwd_roots
-    else []  # empty = allow all paths; configure via ALLOWED_CWD_ROOTS in .env
-)
+def _parse_allowed_cwd_roots(raw: str, *, posix: bool) -> list[Path]:
+    # Keep unmapped roots here so a nonempty allowlist never becomes allow-all.
+    return [
+        Path(path_map.localize(root, PATH_MAP, posix=posix))
+        for root in map(str.strip, raw.split(";"))
+        if root
+    ]
+
+
+ALLOWED_CWD_ROOTS = _parse_allowed_cwd_roots(os.getenv("ALLOWED_CWD_ROOTS", ""), posix=os.name != "nt")
 
 # --- Telegram /posten_<Kennung>: Freigabe-Befehl (ADR-007) ---
 # Fest konfigurierter Subprozess, den der Listener auf /posten_<12 Hex>[_<plattform>]

@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+import config
 from config import (
     ALLOWED_CWD_ROOTS,
     CLAUDE_EFFORT_LEVELS,
@@ -34,8 +35,10 @@ from config import (
 # own module-level imports (config, limits, providers.*) never reach back into
 # queue_manager, so there is no cycle to defer here.
 from dispatcher import _TAG_MAP as _PROVIDER_TAG_MAP
+from path_map import is_windows_absolute, localize
 
 logger = logging.getLogger(__name__)
+_IS_POSIX = os.name != "nt"
 
 
 # Matches:  - [ ] Task text  (optionally with <!-- retry: ... --> comment)
@@ -703,6 +706,11 @@ def _resolve_note(ref: str) -> Path | None:
 
 # --- Task metadata extraction ---
 
+def localize_path(path: str) -> str:
+    """Apply the configured Windows-to-POSIX mapping to a queue path."""
+    return localize(path, config.PATH_MAP, posix=_IS_POSIX)
+
+
 def extract_cwd(task: str) -> str | None:
     """Extract working directory from task text (cwd:/path/to/dir).
 
@@ -715,11 +723,15 @@ def extract_cwd(task: str) -> str | None:
     if not match:
         return None
 
-    cwd = (match.group(1) or match.group(2) or "").strip()
+    cwd = localize_path((match.group(1) or match.group(2) or "").strip())
 
     # Convert Git Bash / MSYS paths (/d/foo/bar) to Windows paths (D:\foo\bar)
     if sys.platform == "win32" and re.match(r"^/([a-zA-Z])/", cwd):
         cwd = cwd[1].upper() + ":" + cwd[2:].replace("/", "\\")
+
+    if _IS_POSIX and is_windows_absolute(cwd):
+        logger.warning("[cwd] kein Eintrag in ORCH_PATH_MAP: %s", cwd)
+        return None
 
     cwd_path = Path(cwd)
 
@@ -734,9 +746,11 @@ def extract_cwd(task: str) -> str | None:
         return None
 
     if ALLOWED_CWD_ROOTS:
+        # Keep unmapped roots in the allowlist without resolving them against the process cwd.
         if not any(
             resolved == root.resolve() or resolved.is_relative_to(root.resolve())
             for root in ALLOWED_CWD_ROOTS
+            if not (_IS_POSIX and is_windows_absolute(str(root)))
         ):
             print(f"  [cwd] Warnung: Verzeichnis nicht in erlaubten Roots: {cwd}")
             return None

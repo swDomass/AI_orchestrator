@@ -47,6 +47,7 @@ import claude_billing
 import config
 import git_commit
 import memory as memory_module
+import queue_manager
 import replay
 from config import (
     GIT_AUTO_STASH,
@@ -103,6 +104,7 @@ from notifier import (
     send_message,
     start_session,
 )
+from path_map import is_windows_absolute
 from providers.base import TRANSIENT_ERRORS, RunResult, contains_auth_expired, error_code_of
 from providers.process_runner import run_with_watchdog
 from queue_manager import (
@@ -142,6 +144,8 @@ from queue_manager import (
 from skills import check_requirements, load_skill
 from telegram_listener import TelegramListener
 from tools import extract_tool_tag, get_tool, list_tools
+
+_IS_POSIX = os.name != "nt"
 
 # ---------------------------------------------------------------------------
 # Process-crash circuit breaker
@@ -1566,7 +1570,17 @@ class VerifyPin:
     deps: tuple[tuple[str, str | None], ...] = ()
 
 
+def _is_unmapped_verify_path(script: str) -> bool:
+    # POSIX can have a relative file with exactly this spelling.
+    return _IS_POSIX and is_windows_absolute(script)
+
+
 def _resolve_verify_path(script: str, cwd: str | None) -> Path:
+    script = queue_manager.localize_path(script)
+    if _is_unmapped_verify_path(script):
+        return Path(script)
+    if _IS_POSIX and not script.startswith(("/", "\\")):
+        script = script.replace("\\", "/")
     path = Path(script)
     if not path.is_absolute() and cwd:
         path = Path(cwd) / script
@@ -1603,6 +1617,8 @@ def _pin_verify_script(task: str, cwd: str | None) -> VerifyPin:
     if not script:
         return VerifyPin(tag_present=True)
     path = _resolve_verify_path(script, cwd)
+    if _is_unmapped_verify_path(str(path)):
+        return VerifyPin(tag_present=True, script=script, path=path)
     deps = tuple((str(dep), _digest_file(dep)) for dep in _verify_dependencies(path))
     return VerifyPin(
         tag_present=True, script=script, path=path,
@@ -1627,7 +1643,7 @@ def _run_verify_script(script: str, cwd: str | None, pin: VerifyPin | None = Non
       a wrapper that omits this reports "passed" for a check that never ran — measured.
     """
     path = _resolve_verify_path(script, cwd)
-    if not path.exists():
+    if _is_unmapped_verify_path(str(path)) or not path.exists():
         return False, f"Skript nicht gefunden: {path}"
 
     # Tamper gate: the file must be byte-identical to what it was before the provider
@@ -1766,7 +1782,7 @@ def _verify_task_result(
     # result") instead of `verify_missing` (a config defect), the exact diagnosis
     # mix-up this whole existence check exists to prevent.
     resolved_path = _resolve_verify_path(pin.script, cwd)
-    if not resolved_path.is_file():
+    if _is_unmapped_verify_path(str(resolved_path)) or not resolved_path.is_file():
         return _verify_missing(task, provider_name, resolved_path, cwd)
 
     passed, detail = _run_verify_script(pin.script, cwd, pin=pin)

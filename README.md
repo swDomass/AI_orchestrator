@@ -125,6 +125,7 @@ All configuration lives in `.env` (auto-loaded, no external dotenv library neede
 | `ORCH_VAULT_PATH` | **Yes** | — | Path to your Obsidian vault (or any directory) |
 | `ORCH_QUEUE_FILE` | No | `<vault>/99_System/AI/agent-queue.md` | Direct path to queue file |
 | `ALLOWED_CWD_ROOTS` | No | *(allow all)* | Semicolon-separated list of root paths; `cwd:` tags are validated against these. Leave empty to allow all paths. |
+| `ORCH_PATH_MAP` | No | *(unset = identity)* | Linux container only: `<Windows prefix>=<Linux prefix>;…`, e.g. `D:\programmieren=/srv/programmieren;D:/vault=/srv/vault`. Maps Windows `cwd:`/`#verify:` paths and `ALLOWED_CWD_ROOTS` entries to their POSIX location (longest prefix, case-insensitive, `\`≡`/`, segment boundary). **Never set it in a Windows `.env`** (`--doctor` warns): the pwsh helper `orch_pfade.ps1` would then map there too. A Windows root without a mapping is not allowed under POSIX. Queue lines keep the Windows form. |
 | `TELEGRAM_BOT_TOKEN` | No | — | Telegram bot token (from @BotFather) |
 | `TELEGRAM_CHAT_ID` | No | — | Your Telegram chat ID |
 | `MIN_CAPACITY_PERCENT` | No | `10` | Global minimum remaining capacity (%) before a provider is skipped |

@@ -15,7 +15,7 @@ Autonomous task orchestrator routing work across Claude Code and Codex CLI, plus
 ## Commands
 
 ```bash
-# Stand 2026-11-24 (Windows, Push-Sperre nur noch unbeaufsichtigt: is_attended + ORCH_UNATTENDED-Marker, Force- und Löschmuster erweitert, +125 Tests): 4303 passed / 1 failed / 2 skipped / 1 deselected in 1610 s unter starker Rechnerlast; --collect-only tests/ 4307. Beide Ausreißer sind zeitabhängig und einzeln grün: tests/test_process_runner.py::test_periodic_output_not_idle_killed (Watchdog idle_timeout=1.0, rot nur im Volllauf unter Last; Datei einzeln 58 passed) und tests/test_analytics.py::TestCache::test_cache_returns_same_object (abgewählt: get_dashboard_data() durchsucht ungepatcht die echten ALLOWED_CWD_ROOTS, unter Last ~8 min, einzeln 1 passed in 491 s). PYTEST_DEBUG_TEMPROOT im Repo ist erlaubt: die 2 git-Tests (test_skip_not_a_repo, test_gate_blocks_a_directory_that_is_no_repo) fangen das per GIT_CEILING_DIRECTORIES selbst ab.
+# Stand 2026-12-03 (Windows, Code = 44a1aa4: Freigabe-Befehl /posten + ORCH_PATH_MAP): 4508 passed / 0 failed / 34 skipped / 3 deselected in 440 s; --collect-only tests/ 4545. 32 der 34 Skips sind tests/test_path_map_pwsh_parity.py (läuft nur mit gesetztem ORCH_PFADE_PS1). Die drei abgewählten Tests rufen get_dashboard_data() gegen die echten ALLOWED_CWD_ROOTS und laufen minutenlang, für eine Vollsuite per --deselect weglassen: tests/test_analytics.py::TestCache::test_cache_returns_same_object, ::TestParseLogSuggestEvents::test_suggest_events_in_recent_events, ::TestDashboardCache::test_a_slow_build_counts_its_ttl_from_the_end. Zeitabhängig unter starker Last: tests/test_process_runner.py::test_periodic_output_not_idle_killed (Watchdog idle_timeout=1.0). PYTEST_DEBUG_TEMPROOT im Repo ist erlaubt: die 2 git-Tests (test_skip_not_a_repo, test_gate_blocks_a_directory_that_is_no_repo) fangen das per GIT_CEILING_DIRECTORIES selbst ab.
 # Ältere Stände und Messnotizen: docs/test-und-lint-historie.md
 # -p no:randomly: Das Flag bleibt als reproduzierbare Standardreihenfolge stehen (auch in ci.yml).
 python -m pytest tests/ -q -p no:randomly
@@ -42,7 +42,7 @@ python orchestrator.py --dashboard    # analytics web dashboard (opens browser; 
 python orchestrator.py --lint-queue   # validate agent-queue.md
 
 # Lint / typecheck (config in pyproject.toml; CI runs both, advisory only — continue-on-error)
-ruff check .            # ruff 1122 (Stand 2026-10-09; Messnotizen: docs/test-und-lint-historie.md)
+ruff check .            # ruff 1123 (Stand 2026-12-03; Messnotizen: docs/test-und-lint-historie.md)
 python -m mypy .        # mypy 122/38 (Stand 2026-10-09; Messnotizen: docs/test-und-lint-historie.md)
 ```
 

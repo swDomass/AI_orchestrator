@@ -98,11 +98,12 @@ def _fetch_key_endpoint(timeout: float) -> "str | None":
     """GET /api/v1/key and return the raw response body, or None on any
     network/transport failure (never raises)."""
     url = f"{config.OPENROUTER_BASE_URL.rstrip('/')}/key"
-    req = urllib.request.Request(
-        url,
-        headers={"Authorization": f"Bearer {config.OPENROUTER_API_KEY}"},
-    )
     try:
+        # Inside the try: Request() itself raises ValueError on a URL without scheme.
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {config.OPENROUTER_API_KEY}"},
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body: bytes = resp.read()
             return body.decode("utf-8", errors="replace")
@@ -120,6 +121,9 @@ def _fetch_key_endpoint(timeout: float) -> "str | None":
         # URLError depending on platform/proxy setup, and this contract must
         # never propagate an exception to the caller (limits.py's refresh loop).
         logger.warning("openrouter_budget.fetch_budget: network error (%s)", e)
+    except ValueError as e:
+        # Misconfigured OPENROUTER_BASE_URL (no scheme), same as providers/openrouter.py.
+        logger.warning("openrouter_budget.fetch_budget: bad base URL (%s)", e)
     return None
 
 

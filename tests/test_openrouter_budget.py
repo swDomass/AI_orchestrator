@@ -247,6 +247,15 @@ def test_details_network_errors_return_none(monkeypatch, exc):
     assert openrouter_budget.fetch_budget_details() is None
 
 
+def test_details_base_url_without_scheme_returns_none(monkeypatch):
+    # Request() raises ValueError before any network call; the never-raises contract must hold.
+    monkeypatch.setattr(openrouter_budget.config, "OPENROUTER_BASE_URL", "openrouter.ai/api/v1")
+    monkeypatch.setattr(openrouter_budget.urllib.request, "urlopen",
+                        lambda req, timeout: pytest.fail("urlopen must not be reached"))
+    assert openrouter_budget.fetch_budget_details() is None
+    assert openrouter_budget.fetch_budget() == (None, None, None)
+
+
 def test_details_huge_numbers_do_not_raise(monkeypatch):
     # float(<huge JSON int>) raises OverflowError: a limit field fails, usage_daily only goes None.
     _serve(monkeypatch, {"limit": 10**400, "limit_remaining": 1.0, "limit_reset": "daily"})

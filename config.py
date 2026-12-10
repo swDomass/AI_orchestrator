@@ -610,6 +610,13 @@ FREIGABE_POSTEN_PYTHON = os.getenv("ORCH_FREIGABE_POSTEN_PYTHON", "").strip()  #
 FREIGABE_POSTEN_BEFEHL = os.getenv("ORCH_FREIGABE_POSTEN_BEFEHL", "").strip()  # Einstiegsdatei
 FREIGABE_POSTEN_CWD = os.getenv("ORCH_FREIGABE_POSTEN_CWD", "").strip()  # Arbeitsordner
 
+# --- Telegram /kette, /kette_render: Kettenstart von unterwegs (ADR-008) ---
+# Gleiche Machart wie die POSTEN-Variablen: Interpreter, Einstiegsdatei, Arbeitsordner.
+# Leer = nicht eingerichtet; der Listener startet dann nichts.
+KETTE_PYTHON = os.getenv("ORCH_KETTE_PYTHON", "").strip()  # Interpreter
+KETTE_BEFEHL = os.getenv("ORCH_KETTE_BEFEHL", "").strip()  # Einstiegsdatei
+KETTE_CWD = os.getenv("ORCH_KETTE_CWD", "").strip()  # Arbeitsordner
+
 # Max task length accepted via Telegram /task command (characters)
 TELEGRAM_MAX_TASK_LENGTH = 500
 

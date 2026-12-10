@@ -29,6 +29,8 @@ Supported commands:
   /pr-fix <key>      — queue dev-loop for PR <owner/repo#N> (used by PR-Babysitter report-only)
   /pr-ignore <key>   — suppress PR <owner/repo#N> until its state changes
   /posten_<Kennung>[_<plattform>] — Freigabe: startet den konfigurierten Upload-Befehl (ADR-007)
+  /kette [Wörter]    — startet die Verarbeitungskette fern (ADR-008)
+  /kette_render [trotzdem] — startet nur den Render-Schritt neu (ADR-008)
 
 Any other text is forwarded to the best available AI provider and the
 response is sent back to the same chat.
@@ -52,6 +54,9 @@ from config import (
     FREIGABE_POSTEN_BEFEHL,
     FREIGABE_POSTEN_CWD,
     FREIGABE_POSTEN_PYTHON,
+    KETTE_BEFEHL,
+    KETTE_CWD,
+    KETTE_PYTHON,
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_CHAT_ID,
     TELEGRAM_CHAT_THINKING_SEC,
@@ -97,6 +102,31 @@ _POSTEN_SECRET_RE = re.compile(
 
 def _redact_posten_secrets(text: str) -> str:
     return _POSTEN_SECRET_RE.sub("<geschwärzt>", text)
+
+
+# /kette und /kette_render — Kettenstart von unterwegs (ADR-008). Gleiche Schutzregeln
+# wie /posten (nur Haupt-Chat, nicht weitergeleitet, Single-Flight, kein Shell, kein KI).
+_KETTE_TIMEOUT_SEC = 600
+# Bereichswerte der Gegenstelle. Quelle (nur gelesen, nicht importiert):
+# WL-SocialMedia/src/wl_socialmedia/kette/bereich.py, BEREICHE. Ändert sich dort etwas, hier nachziehen.
+_KETTE_BEREICHE = ("braut", "eventmode", "brautmutter", "brautjungfern")
+_KETTE_BEREICHE_TXT = " / ".join(_KETTE_BEREICHE)
+# Exits, die der Zielbefehl selbst per Telegram meldet (--bericht-telegram), je Befehl:
+# `start` meldet 0, 1, 3 selbst (auch Ausnahmen); `render-neu` gibt 1 auch bei Lese-/JSON-
+# Fehlern und bei Ausnahmen in cli.main zurueck, OHNE Telegram-Bericht -> dort nur 0 und 3.
+# Jeder andere Exit (2 Aufruffehler, Absturz) meldet der Listener mit dem Ende von stderr.
+_KETTE_SELF_REPORTED_EXITS = {"Kette": frozenset({0, 1, 3}), "Render-Neustart": frozenset({0, 3})}
+_KETTE_STDERR_LINES = 15
+_KETTE_NOT_SET_UP = "❌ Kettenstart ist auf diesem Rechner nicht eingerichtet."
+_KETTE_HELP = (
+    "ℹ️ *Kette starten:* /kette \\[Wörter\\]\n"
+    "Wörter \\(Groß\\-/Kleinschreibung egal\\):\n"
+    "ja / nein — Vermerk setzen bzw\\. nicht setzen\n"
+    f"{_KETTE_BEREICHE_TXT} — Bereich festlegen \\(nur einer\\)\n"
+    "ohnedocx — ohne Word\\-Bericht\n"
+    "gleicheskleid — gleiches Kleid wie zuletzt\n\n"
+    "Nur Render neu: /kette\\_render \\[trotzdem\\]"
+)
 
 
 # ---- Slash command catalog (task-creation commands) ----
@@ -260,6 +290,8 @@ class TelegramListener:
         self._last_cwd_per_chat: dict[str, str] = {}
         # Single-Flight fuer /posten_...: hoechstens ein Upload-Prozess gleichzeitig.
         self._posten_lock = threading.Lock()
+        # Single-Flight fuer /kette und /kette_render (gemeinsam): hoechstens ein Kettenprozess.
+        self._kette_lock = threading.Lock()
 
     def start(self) -> None:
         if not TELEGRAM_ENABLED:
@@ -379,6 +411,8 @@ class TelegramListener:
                 send_message("⏳ Zu viele Befehle. Bitte kurz warten.")
             elif command.startswith("/posten"):
                 self._cmd_posten(command, command_args, msg)
+            elif command in ("/kette", "/kette_render"):
+                self._cmd_kette(command, command_args, msg)
             elif command == "/help":
                 self._cmd_help()
             elif command == "/status":
@@ -602,6 +636,8 @@ class TelegramListener:
             "/pr\\-fix \\<owner/repo\\#N\\> — PR\\-Fix zur Queue \\(dev\\-loop\\)\n"
             "/pr\\-ignore \\<owner/repo\\#N\\> — PR bis zur nächsten Statusänderung ignorieren\n"
             "/posten\\_\\<Kennung\\>\\[\\_\\<plattform\\>\\] — Freigabe: Upload der Vorschau starten\n"
+            "/kette \\[wörter\\] — Verarbeitungskette starten \\(Hilfe: /kette hilfe\\)\n"
+            "/kette\\_render \\[trotzdem\\] — Nur den Render\\-Schritt neu starten\n"
             "/help   — Diese Hilfe\n\n"
             "\\#shutdown in Text → Shutdown einplanen\n"
             "Beliebiger Text → sofortige KI\\-Antwort"
@@ -781,6 +817,127 @@ class TelegramListener:
             send_message(text)
         finally:
             self._posten_lock.release()
+
+    # ------------------------------------------------------------------
+    # Kettenstart /kette [Wörter] und /kette_render [trotzdem] (ADR-008)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _kette_paths() -> tuple[str, str, str] | None:
+        """Configured (python, befehl, cwd), resolved per call; None = nicht eingerichtet."""
+        raw = (KETTE_PYTHON, KETTE_BEFEHL, KETTE_CWD)
+        if not all(raw) or not all(Path(p).is_absolute() for p in raw):
+            return None
+        python, befehl, cwd = (str(Path(p).resolve()) for p in raw)
+        if not (Path(python).is_file() and Path(befehl).is_file() and Path(cwd).is_dir()):
+            return None
+        return python, befehl, cwd
+
+    @staticmethod
+    def _kette_start_args(words: list[str]) -> list[str] | None:
+        """Map the typed words to the target command's options; None = invalid (help)."""
+        low = {w.lower() for w in words}
+        vermerk = low & {"ja", "nein"}
+        bereiche = low & set(_KETTE_BEREICHE)
+        if len(vermerk) > 1 or len(bereiche) > 1:
+            return None
+        if low - {"ja", "nein", "ohnedocx", "gleicheskleid"} - set(_KETTE_BEREICHE):
+            return None
+        out: list[str] = []
+        if vermerk:
+            out += ["--vermerk", next(iter(vermerk))]
+        if bereiche:
+            out += ["--bereich", next(iter(bereiche))]
+        if "ohnedocx" in low:
+            out.append("--ohne-docx")
+        if "gleicheskleid" in low:
+            out.append("--gleiches-kleid")
+        return out
+
+    def _cmd_kette(self, command: str, args: str, msg: dict) -> None:
+        """Start the configured chain command (start --fern / render-neu). No AI, no shell."""
+        if any(msg.get(key) for key in _POSTEN_FORWARD_KEYS):
+            send_message("❌ Kettenstart nur direkt tippen, nicht weiterleiten.")
+            return
+        words = args.split()
+        render = command == "/kette_render"
+        if render:
+            if [w.lower() for w in words] not in ([], ["trotzdem"]):
+                send_message(_KETTE_HELP)
+                return
+            options = ["--trotzdem"] if words else []
+            sub = ["render-neu", "--bericht-telegram", *options]
+            what, ack = "Render-Neustart", "🔄 Render-Neustart angestoßen …"
+        else:
+            options = self._kette_start_args(words)
+            if options is None:
+                send_message(_KETTE_HELP)
+                return
+            sub = ["start", "--fern", "--bericht-telegram", *options]
+            what, ack = "Kette", "🔄 Kette wird gestartet …"
+        paths = self._kette_paths()
+        if paths is None:
+            send_message(_KETTE_NOT_SET_UP)
+            return
+        python, befehl, cwd = paths
+        if not self._kette_lock.acquire(blocking=False):
+            send_message("⏳ Kette läuft schon – warte auf die Rückmeldung.")
+            return
+        argv = [python, "-X", "utf8", befehl, *sub]
+        # Start the worker first, acknowledge afterwards (as /posten): the receipt must not
+        # claim a start that did not happen; the worker owns the lock once started.
+        acknowledged = threading.Event()
+        try:
+            threading.Thread(
+                target=self._run_kette, args=(what, argv, cwd, acknowledged), daemon=True,
+            ).start()
+        except BaseException as e:
+            self._kette_lock.release()
+            if not isinstance(e, Exception):
+                raise
+            logger.warning("%s: Thread-Start fehlgeschlagen (%s)", what, type(e).__name__)
+            send_message(f"❌ {what}: konnte nicht gestartet werden "
+                         f"({_escape_telegram_markdown(type(e).__name__)}).")
+            return
+        try:
+            send_message(ack)
+        finally:
+            acknowledged.set()
+
+    def _run_kette(self, what: str, argv: list[str], cwd: str,
+                   acknowledged: threading.Event | None = None) -> None:
+        """Worker thread: run the chain command, report only unexpected outcomes."""
+        try:
+            if acknowledged is not None:
+                acknowledged.wait(10)  # bounded: a hung receipt must not block the start forever
+            try:
+                res = subprocess.run(
+                    argv, cwd=cwd, timeout=_KETTE_TIMEOUT_SEC, shell=False, check=False,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    env={**os.environ, **_POSTEN_ENV_UTF8},
+                )
+            except subprocess.TimeoutExpired:
+                logger.warning("%s: Timeout", what)
+                send_message(f"❌ {what}: nach {_KETTE_TIMEOUT_SEC // 60} min abgebrochen – "
+                             "Stand unklar, bitte nachsehen.")
+                return
+            except Exception as e:
+                logger.warning("%s: Start fehlgeschlagen (%s)", what, type(e).__name__)
+                send_message(f"❌ {what}: Start fehlgeschlagen "
+                             f"({_escape_telegram_markdown(type(e).__name__)}).")
+                return
+            logger.info("%s: Exit %s", what, res.returncode)
+            if res.returncode in _KETTE_SELF_REPORTED_EXITS.get(what, frozenset()):
+                return
+            stderr = _redact_posten_secrets(res.stderr or "")
+            lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+            tail = "\n".join(lines[-_KETTE_STDERR_LINES:])[-1500:]
+            text = f"❌ {what}: Befehl endete mit Exit {res.returncode}"
+            if tail:
+                text += "\n" + _escape_telegram_markdown(tail)
+            send_message(text)
+        finally:
+            self._kette_lock.release()
 
     def _cmd_approve(self, category: str) -> None:
         # First check whether the args refer to a scientific-investigation

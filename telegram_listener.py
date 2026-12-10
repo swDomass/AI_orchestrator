@@ -61,7 +61,7 @@ from config import (
     get_system_prompt,
 )
 from dispatcher import select_provider
-from limits import display_provider_names, get_limits
+from limits import display_provider_names, get_limits, opencode_status_text
 from notifier import send_message
 from providers.base import BaseProvider
 from queue_manager import CWD_RE, append_task, extract_cwd, read_queue
@@ -619,7 +619,10 @@ class TelegramListener:
             lim = getattr(limits, name, None)
             if lim is None:
                 continue
-            if lim.available:
+            if name == "opencode":
+                # Dollar display; text is already Markdown-safe (no extra escape).
+                lines.append(f"  {name}: {opencode_status_text(lim)}")
+            elif lim.available:
                 status = f"✅ {lim.remaining_pct:.1f}%"
                 reset = f" (reset ~{_fmt_time(lim.resets_in_sec)})" if lim.resets_in_sec else ""
                 lines.append(f"  {name}: {status}{reset}")
@@ -644,7 +647,9 @@ class TelegramListener:
             lim = getattr(limits, name, None)
             if lim is None:
                 continue
-            if lim.available:
+            if name == "opencode":
+                lines.append(f"  *{name}*: {opencode_status_text(lim)}")
+            elif lim.available:
                 reset = f", reset in {_fmt_time(lim.resets_in_sec)}" if lim.resets_in_sec else ""
                 lines.append(f"  *{name}*: {lim.remaining_pct:.1f}% remaining{reset}")
             else:

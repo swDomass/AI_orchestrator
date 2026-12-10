@@ -126,6 +126,8 @@ class ProviderLimits:
     reset_at_epoch: float = 0.0   # Absolute unix timestamp of reset (set in __post_init__)
     error: str = ""               # Error message if unavailable
     windows: "dict[str, WindowData]" = field(default_factory=dict)
+    # opencode only: raw OpenRouter key budget in USD. Display only, no routing reader.
+    usd: "openrouter_budget.KeyBudget | None" = None
 
     def __post_init__(self) -> None:
         # Auto-compute absolute reset epoch so earliest_reset_sec() stays accurate
@@ -419,18 +421,16 @@ def _opencode_budget_snapshot() -> ProviderLimits:
     don't know the remaining budget" must default to "assume none available",
     not "assume plenty".
 
-    Registration is checked FIRST, and that is not an optimisation. The budget
-    lives on the OpenRouter key, so it answers "is there money" even on a
-    machine where opencode is not installed at all -- and `available=True` then
-    propagates into aggregates that mean something else entirely. Measured
-    2026-09-04 with claude/gemini/codex all False and a budget hit faked:
-    `any_available()` flips False -> True, which makes run_watch sleep 30 s
-    instead of up to SLEEP_POLL_INTERVAL*10 and re-run a real cclimits
-    subprocess every round; `_compute_next_poll_sec` goes 30 -> 300 s; and
-    `earliest_reset_sec()` takes a min() over opencode's ASSUMED UTC midnight,
-    so an unreachable provider can set the retry time and the
-    notify_providers_exhausted message. `available` has to mean "work can
-    actually run here", and without the binary it cannot.
+    The budget is ALWAYS fetched first (display in Telegram needs the dollar
+    values even on a machine without the opencode binary), but registration
+    still decides ``available``: the budget lives on the OpenRouter key and
+    answers "is there money" even where opencode is not installed, while
+    `available=True` would propagate into aggregates that mean something else
+    entirely (measured 2026-09-04: `any_available()` flips, run_watch polls
+    faster, and `earliest_reset_sec()` takes opencode's ASSUMED UTC midnight).
+    So an unregistered provider reports ``available=False``,
+    ``error="not_registered"`` and NO ``reset_at_epoch``; the budget rides
+    along in ``usd``. ``available`` has to mean "work can actually run here".
 
     The dispatcher import is deliberately lazy: dispatcher imports limits at
     module level, so a top-level import here would be a cycle. Same pattern
@@ -438,40 +438,29 @@ def _opencode_budget_snapshot() -> ProviderLimits:
     """
     from dispatcher import get_provider_by_name  # lazy: see docstring
 
+    details = openrouter_budget.fetch_budget_details()
+
     if get_provider_by_name("opencode") is None:
-        # Deliberately NOT a fetch: no binary means no run, so the key's balance
-        # is irrelevant -- and this is what keeps machines without opencode from
-        # paying an HTTPS round-trip on every single limits refresh.
-        return ProviderLimits(available=False, remaining_pct=0.0, error="not_registered")
+        # Display only: no binary means no run, so never available and no
+        # reset_at_epoch (earliest_reset_sec() must not see opencode's midnight).
+        pct = (details.remaining_pct if details else None) or 0.0
+        return ProviderLimits(available=False, remaining_pct=pct, error="not_registered", usd=details)
 
-    limit, remaining, reset_cadence = openrouter_budget.fetch_budget()
+    if details is None or details.remaining is None:
+        # "query failed" and "valid response, key without cap" both end here
+        # (fail-closed); the Telegram text tells them apart through ``usd``.
+        return ProviderLimits(available=False, remaining_pct=0.0, error="budget_unavailable", usd=details)
 
-    if remaining is None:
-        # fetch_budget() collapses EVERY non-success outcome to (None, None,
-        # None) by design (see its docstring) — an outright failed query
-        # (network down, invalid key, malformed JSON) and a structurally
-        # valid response reporting no configured cap are NOT distinguishable
-        # from this triple alone. "budget_unavailable" covers both.
-        return ProviderLimits(available=False, remaining_pct=0.0, error="budget_unavailable")
+    if details.limit is None:
+        # limit_remaining reported without limit: "no spending cap", not a failed query.
+        return ProviderLimits(available=False, remaining_pct=0.0, error="uncapped_key", usd=details)
 
-    if limit is None:
-        # Reachable only if fetch_budget() is ever extended to report
-        # limit_remaining without limit (it does not today - both collapse
-        # together, see above) - kept as an explicit, distinct branch/message
-        # because "the key has no spending cap" and "the query failed" are
-        # different operational situations even though today's fetch_budget()
-        # contract cannot yet tell them apart.
-        return ProviderLimits(available=False, remaining_pct=0.0, error="uncapped_key")
-
-    try:
-        remaining_pct = (remaining / limit) * 100.0
-    except ZeroDivisionError:
-        remaining_pct = 0.0
-
+    remaining = details.remaining
+    remaining_pct = details.remaining_pct or 0.0
     min_remaining_usd = config.OPENCODE_MIN_REMAINING_USD
     available = remaining > min_remaining_usd
 
-    reset_at_epoch = _opencode_reset_epoch(reset_cadence)
+    reset_at_epoch = _opencode_reset_epoch(details.reset)
     resets_in_sec = max(0, int(reset_at_epoch - time.time())) if reset_at_epoch > 0 else 0
 
     return ProviderLimits(
@@ -480,7 +469,28 @@ def _opencode_budget_snapshot() -> ProviderLimits:
         resets_in_sec=resets_in_sec,
         reset_at_epoch=reset_at_epoch,
         error="" if available else f"below OPENCODE_MIN_REMAINING_USD (${remaining:.2f} <= ${min_remaining_usd:.2f})",
+        usd=details,
     )
+
+
+def opencode_status_text(lim: ProviderLimits) -> str:
+    """Telegram text (Markdown V1 safe) for opencode, the part AFTER "opencode: "."""
+    usd = lim.usd
+    note = " (nur Anzeige, nicht installiert)" if lim.error == "not_registered" else ""
+    if usd is None:
+        code = (lim.error if lim.error not in ("", "not_registered") else "budget_unavailable").replace("_", "\\_")
+        return f"❌ {code}{note}"
+    today = f", heute {usd.usage_daily:.2f} $" if usd.usage_daily is not None else ""
+    if usd.limit is None or usd.remaining is None:
+        return f"❌ kein Limit gesetzt{today}{note}"
+    reset = (usd.reset or "").replace("_", "\\_")  # API value, goes into Markdown V1
+    label = "Tageslimit" if usd.reset == "daily" else (f"Limit ({reset})" if reset else "Limit")
+    body = f"{label} {usd.limit:.2f} $, frei {usd.remaining:.2f} $ ({usd.remaining_pct or 0.0:.0f} %){today}"
+    if note:
+        return body + note
+    if lim.available:
+        return f"✅ {body}"
+    return f"❌ {body} (unter Mindestrest {config.OPENCODE_MIN_REMAINING_USD:.2f} $)"
 
 
 def _apply_opencode_budget_override(result: AllLimits) -> AllLimits:
@@ -827,6 +837,9 @@ def _apply_live_estimate(all_limits: AllLimits) -> AllLimits:
         claude=_apply_live_estimate_to_provider("claude", all_limits.claude),
         gemini=_apply_live_estimate_to_provider("gemini", all_limits.gemini),
         codex=_apply_live_estimate_to_provider("codex", all_limits.codex),
+        # Live-polled dollar budget, not a quota window: pass it through untouched
+        # (dropping it fell back to the default -> "budget_unavailable" in Telegram).
+        opencode=all_limits.opencode,
     )
 
 

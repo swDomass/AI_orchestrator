@@ -15,10 +15,12 @@ Separate module instead of living in ``providers/opencode.py``, for two reasons:
 stdlib ``urllib`` only, no ``requests`` — same choice as ``providers/openrouter.py``.
 """
 
+import http.client
 import json
 import logging
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 
 import config
 
@@ -26,6 +28,27 @@ logger = logging.getLogger(__name__)
 
 _BudgetTriple = tuple[float | None, float | None, str | None]
 _FAIL: _BudgetTriple = (None, None, None)
+
+
+@dataclass(frozen=True)
+class KeyBudget:
+    """Budget snapshot of the OpenRouter key. ``limit``/``remaining`` are None
+    for a key without spending cap; ``usage_daily`` is display-only (None when
+    the API did not report it)."""
+
+    limit: float | None
+    remaining: float | None
+    usage_daily: float | None
+    reset: str | None
+
+    @property
+    def remaining_pct(self) -> float | None:
+        """Remaining share of the limit in percent; None without limit/remaining."""
+        if self.limit is None or self.remaining is None:
+            return None
+        if self.limit == 0:
+            return 0.0
+        return self.remaining / self.limit * 100.0
 
 
 def fetch_budget(timeout: float = 10.0) -> _BudgetTriple:
@@ -38,21 +61,36 @@ def fetch_budget(timeout: float = 10.0) -> _BudgetTriple:
     where ``limit_remaining`` is JSON ``null`` (observed together with
     ``limit: null`` for a key with no configured spending cap — OpenRouter has
     nothing to report "remaining" against without a limit to subtract usage
-    from). This function never raises — every branch (here and in the two
-    helpers below) returns the fail triple instead.
+    from). This function never raises: the helpers below return ``None``
+    on every failure and this thin wrapper over :func:`fetch_budget_details`
+    (which does the single HTTP call) turns that into the fail triple.
 
     Measured against the production key (2026-09-04): a valid, capped key
     returns HTTP 200 with ``{"data": {"limit": 5, "limit_remaining": 4.89,
     "limit_reset": "daily", "usage_daily": 0.108, ...}}`` (note: the payload
     lives under the top-level ``"data"`` key); an invalid key returns HTTP 401.
     """
-    if not config.OPENROUTER_API_KEY:
-        logger.debug("openrouter_budget.fetch_budget: no OPENROUTER_API_KEY configured, skipping")
+    details = fetch_budget_details(timeout)
+    if details is None or details.remaining is None:
         return _FAIL
+    return (details.limit, details.remaining, details.reset)
+
+
+def fetch_budget_details(timeout: float = 10.0) -> "KeyBudget | None":
+    """Return the key's :class:`KeyBudget` from ``GET /api/v1/key`` (the ONLY
+    HTTP call). ``None`` for every failure listed in :func:`fetch_budget`.
+
+    Unlike ``fetch_budget``, a valid response with ``limit_remaining: null`` is
+    NOT a failure but ``KeyBudget(limit=None, remaining=None, ...)``, and a
+    missing/non-numeric ``usage_daily`` only sets that field to None. Never raises.
+    """
+    if not config.OPENROUTER_API_KEY:
+        logger.debug("openrouter_budget.fetch_budget_details: no OPENROUTER_API_KEY configured, skipping")
+        return None
 
     raw = _fetch_key_endpoint(timeout)
     if raw is None:
-        return _FAIL
+        return None
     return _parse_budget_response(raw)
 
 
@@ -74,6 +112,9 @@ def _fetch_key_endpoint(timeout: float) -> "str | None":
         logger.warning("openrouter_budget.fetch_budget: unreachable (%s)", getattr(e, "reason", e))
     except TimeoutError:
         logger.warning("openrouter_budget.fetch_budget: timed out after %.0fs", timeout)
+    except http.client.HTTPException as e:
+        # Not an OSError: IncompleteRead (body cut off), BadStatusLine (proxy), ...
+        logger.warning("openrouter_budget.fetch_budget: broken HTTP response (%r)", e)
     except OSError as e:
         # Broad on purpose: urllib can surface raw socket/OSErrors beyond
         # URLError depending on platform/proxy setup, and this contract must
@@ -82,34 +123,31 @@ def _fetch_key_endpoint(timeout: float) -> "str | None":
     return None
 
 
-def _parse_budget_response(raw: str) -> _BudgetTriple:
-    """Parse a successful GET /api/v1/key response body into the budget
-    triple, or the fail triple on any malformed/incomplete shape."""
+def _parse_budget_response(raw: str) -> "KeyBudget | None":
+    """Parse a successful GET /api/v1/key response body into a KeyBudget, or
+    None on any malformed/incomplete shape."""
     try:
         parsed = json.loads(raw)
         key_data = parsed["data"]
         limit = key_data.get("limit")
-        limit_remaining = key_data.get("limit_remaining")
+        limit_remaining = key_data["limit_remaining"]  # absent -> KeyError; JSON null -> uncapped key
         limit_reset = key_data.get("limit_reset")
+        usage_daily = key_data.get("usage_daily")
     except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as e:
         logger.warning("openrouter_budget.fetch_budget: malformed response (%s)", e)
-        return _FAIL
-
-    if limit_remaining is None:
-        # Covers both "field missing entirely" and "field present but JSON
-        # null" — the latter is the observed shape for an uncapped key (see
-        # module docstring). Either way there is nothing to poll a budget
-        # against, so this collapses to the same fail-closed triple as an
-        # outright request failure rather than a partial result.
-        logger.debug("openrouter_budget.fetch_budget: limit_remaining is missing/null in response")
-        return _FAIL
+        return None
 
     try:
         limit_f = float(limit) if limit is not None else None
-        remaining_f = float(limit_remaining)
-    except (TypeError, ValueError) as e:
+        remaining_f = float(limit_remaining) if limit_remaining is not None else None
+    except (TypeError, ValueError, OverflowError) as e:
         logger.warning("openrouter_budget.fetch_budget: non-numeric limit fields (%s)", e)
-        return _FAIL
+        return None
+
+    try:
+        usage_f = float(usage_daily) if usage_daily is not None else None
+    except (TypeError, ValueError, OverflowError):
+        usage_f = None  # display-only field: never a reason to fail
 
     reset_cadence = limit_reset if isinstance(limit_reset, str) else None
-    return (limit_f, remaining_f, reset_cadence)
+    return KeyBudget(limit=limit_f, remaining=remaining_f, usage_daily=usage_f, reset=reset_cadence)

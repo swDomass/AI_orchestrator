@@ -5,6 +5,7 @@ so no real HTTP calls happen. Every non-success case must collapse to
 (None, None, None) and fetch_budget() must never raise.
 """
 
+import http.client
 import json
 import urllib.error
 from email.message import Message
@@ -151,10 +152,12 @@ def test_fetch_budget_missing_data_key_returns_all_none(monkeypatch):
     assert openrouter_budget.fetch_budget() == (None, None, None)
 
 
-def test_fetch_budget_null_limit_returns_all_none(monkeypatch):
+@pytest.mark.parametrize("reset", [None, "daily"])
+def test_fetch_budget_null_limit_returns_all_none(monkeypatch, reset):
     """Structurally valid response reporting no spending cap (limit AND
-    limit_remaining both JSON null together — the observed shape)."""
-    body = json.dumps({"data": {"limit": None, "limit_remaining": None, "limit_reset": None}})
+    limit_remaining both JSON null together — the observed shape). The wrapper
+    must collapse it to the fail triple even when a reset cadence comes along."""
+    body = json.dumps({"data": {"limit": None, "limit_remaining": None, "limit_reset": reset}})
     monkeypatch.setattr(
         openrouter_budget.urllib.request, "urlopen",
         lambda req, timeout: _fake_response(body),
@@ -192,3 +195,79 @@ def test_fetch_budget_never_raises_on_unexpected_exception(monkeypatch):
 
     monkeypatch.setattr(openrouter_budget.urllib.request, "urlopen", blow_up)
     assert openrouter_budget.fetch_budget() == (None, None, None)
+
+
+# ---------------------------------------------------------------------------
+# fetch_budget_details() — KeyBudget incl. usage_daily
+# ---------------------------------------------------------------------------
+
+
+def _serve(monkeypatch, data):
+    body = json.dumps({"data": data})
+    monkeypatch.setattr(openrouter_budget.urllib.request, "urlopen", lambda req, timeout: _fake_response(body))
+
+
+def test_details_success_with_usage_daily(monkeypatch):
+    _serve(monkeypatch, {"limit": 3, "limit_remaining": 2.95, "limit_reset": "daily", "usage_daily": 0.05})
+    kb = openrouter_budget.fetch_budget_details()
+    assert kb == openrouter_budget.KeyBudget(limit=3.0, remaining=2.95, usage_daily=0.05, reset="daily")
+    assert kb.remaining_pct == pytest.approx(98.33, abs=0.01)
+
+
+@pytest.mark.parametrize("usage", [None, "abc"])
+def test_details_usage_daily_missing_or_text_is_not_a_failure(monkeypatch, usage):
+    data = {"limit": 3, "limit_remaining": 2.95, "limit_reset": "daily"}
+    if usage is not None:
+        data["usage_daily"] = usage
+    _serve(monkeypatch, data)
+    kb = openrouter_budget.fetch_budget_details()
+    assert kb is not None and kb.usage_daily is None and kb.remaining == 2.95
+
+
+def test_details_null_limit_remaining_gives_keybudget_without_limit(monkeypatch):
+    _serve(monkeypatch, {"limit": None, "limit_remaining": None, "limit_reset": None, "usage_daily": 0.05})
+    kb = openrouter_budget.fetch_budget_details()
+    assert kb == openrouter_budget.KeyBudget(limit=None, remaining=None, usage_daily=0.05, reset=None)
+    assert kb.remaining_pct is None
+    # wrapper keeps the historic fail-closed contract for exactly this shape
+    assert openrouter_budget.fetch_budget() == (None, None, None)
+
+
+def test_details_limit_zero_percent_is_zero_not_division_error():
+    assert openrouter_budget.KeyBudget(0.0, 0.0, None, "daily").remaining_pct == 0.0
+
+
+@pytest.mark.parametrize("exc", [_make_http_error(401), TimeoutError(), urllib.error.URLError("x"),
+                                 http.client.IncompleteRead(b""), http.client.BadStatusLine("x")])
+def test_details_network_errors_return_none(monkeypatch, exc):
+    monkeypatch.setattr(
+        openrouter_budget.urllib.request, "urlopen",
+        lambda req, timeout: (_ for _ in ()).throw(exc),
+    )
+    assert openrouter_budget.fetch_budget_details() is None
+
+
+def test_details_huge_numbers_do_not_raise(monkeypatch):
+    # float(<huge JSON int>) raises OverflowError: a limit field fails, usage_daily only goes None.
+    _serve(monkeypatch, {"limit": 10**400, "limit_remaining": 1.0, "limit_reset": "daily"})
+    assert openrouter_budget.fetch_budget_details() is None
+    _serve(monkeypatch, {"limit": 3, "limit_remaining": 2.95, "limit_reset": "daily", "usage_daily": 10**400})
+    kb = openrouter_budget.fetch_budget_details()
+    assert kb is not None and kb.usage_daily is None and kb.remaining == 2.95
+
+
+def test_details_broken_json_and_missing_data_return_none(monkeypatch):
+    monkeypatch.setattr(openrouter_budget.urllib.request, "urlopen", lambda req, timeout: _fake_response("<html>"))
+    assert openrouter_budget.fetch_budget_details() is None
+    monkeypatch.setattr(openrouter_budget.urllib.request, "urlopen", lambda req, timeout: _fake_response('{"x": 1}'))
+    assert openrouter_budget.fetch_budget_details() is None
+
+
+def test_details_no_api_key_returns_none_without_network_call(monkeypatch):
+    monkeypatch.setattr(openrouter_budget.config, "OPENROUTER_API_KEY", "")
+
+    def boom(req, timeout):
+        raise AssertionError("no network call expected")
+
+    monkeypatch.setattr(openrouter_budget.urllib.request, "urlopen", boom)
+    assert openrouter_budget.fetch_budget_details() is None

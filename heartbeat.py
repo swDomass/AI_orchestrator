@@ -44,7 +44,7 @@ from config import (
     MIN_CAPACITY_PERCENT,
     VAULT_PATH,
 )
-from limits import all_provider_names, display_provider_names
+from limits import all_provider_names, display_provider_names, opencode_status_text
 from queue_manager import _write_bytes_atomic
 
 logger = logging.getLogger(__name__)
@@ -247,7 +247,9 @@ def _append_capacity_log(limits) -> None:
                     w_avail = "true" if wdata.remaining_pct >= MIN_CAPACITY_PERCENT else "false"
                     lines.append(f"{ts} | {name}_{wname} | {pct} | {w_avail}")
             else:
-                pct = f"{lim.remaining_pct:.1f}" if lim.available else "-1.0"
+                usd = getattr(lim, "usd", None)
+                has_usd = usd is not None and usd.remaining_pct is not None
+                pct = f"{lim.remaining_pct:.1f}" if lim.available or has_usd else "-1.0"
                 lines.append(f"{ts} | {name} | {pct} | {avail}")
 
         if not lines:
@@ -339,7 +341,9 @@ def _check_limits(get_limits_fn: Callable) -> str | None:
             lim = getattr(limits, name, None)
             if lim is None:
                 continue
-            if lim.available:
+            if name == "opencode":
+                parts.append(f"{name}: {opencode_status_text(lim)}")
+            elif lim.available:
                 parts.append(f"{name}: {lim.remaining_pct:.0f}% remaining")
             else:
                 parts.append(f"{name}: ❌ {lim.error or 'unavailable'}")

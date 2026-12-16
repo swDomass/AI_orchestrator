@@ -967,11 +967,12 @@ GEMINI_MODEL_ALIASES: dict[str, str] = {
 # now — Terra has no GPT-6 counterpart in the catalog.
 # 2026-10-11: codex_mini -> gpt-6-luna (Codex catalog priority 4, lower token prices per Codex changelog entry of 2026-09-22; in codex-cli 0.162.1 binary, probed live). codex_5_4 stays on gpt-5.6-terra (no GPT-6 counterpart).
 # 2026-11-18: `codex_5` -> gpt-6.2-sol (Codex catalog priority 1 in ~/.codex/models_cache.json; gpt-6.1-sol only priority 5; probed live with `codex exec -m gpt-6.2-sol`).
+# 2026-12-16 (Monats-Wartung, automatisch): `codex_5_4` gpt-5.6-terra -> gpt-6.1-terra (~/.codex/models_cache.json: 5.6-terra "Legacy", hidden, priority 11, 6.1-terra listed, priority 5; official replacement "GPT-5.6 Terra -> GPT-6.1 Terra" per https://learn.chatgpt.com/docs/changelog 2026-12-02, auto-switch from 2026-12-23; probed live with `codex exec -m gpt-6.1-terra`, codex-cli 0.172.0).
 # NOTE: the version-shaped keys `codex_5`/`codex_5_4` are kept stable so existing
 # queue lines keep working; rename is a separate cleanup.
 CODEX_MODEL_ALIASES: dict[str, str] = {
     "codex_5":    "gpt-6.2-sol",
-    "codex_5_4":  "gpt-5.6-terra",
+    "codex_5_4":  "gpt-6.1-terra",
     "codex_mini": "gpt-6-luna",
 }
 # Mistral Vibe aliases. The VALUES are vibe's own config aliases (`active_model`

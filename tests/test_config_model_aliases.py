@@ -92,9 +92,11 @@ def test_codex_aliases_match_verified_model_cache():
     # codex_5 moved to gpt-6.1-sol on 2026-10-02 (probed live with `codex exec -m`).
     # codex_mini moved to gpt-6-luna on 2026-10-11 (probed live with codex exec -m).
     # codex_5 moved to gpt-6.2-sol on 2026-11-18 (catalog priority 1; probed live).
+    # codex_5_4 moved to gpt-6.1-terra on 2026-12-16 (official replacement for the
+    # retired gpt-5.6-terra per Codex changelog 2026-12-02; probed live).
     assert CODEX_MODEL_ALIASES["codex_mini"] == "gpt-6-luna"
     assert CODEX_MODEL_ALIASES["codex_5"] == "gpt-6.2-sol"
-    assert CODEX_MODEL_ALIASES["codex_5_4"] == "gpt-5.6-terra"
+    assert CODEX_MODEL_ALIASES["codex_5_4"] == "gpt-6.1-terra"
 
 
 # ---------------------------------------------------------------------------

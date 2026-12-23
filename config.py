@@ -901,13 +901,15 @@ USAGE_SUGGEST_VAULT_TASK_DIRS     = [
 # Tags are provider-bound: #claude_opus only applies to claude, not to gemini on fallback.
 CLAUDE_MODEL_ALIASES: dict[str, str] = {
     "claude_haiku": "claude-haiku-5-5",
-    "claude_sonnet": "claude-sonnet-5-5",  # Sonnet 5.5 = current Sonnet tier (2026-09);
-                                           # same price as Sonnet 5 ($2/$10); effort
-                                           # levels recalibrated, default stays `high`.
-    "claude_opus":   "claude-opus-5-5",    # Opus 5.5 = current Opus tier (2026-09);
-                                           # cheaper than Opus 5 ($4/$20 vs $5/$25 per
-                                           # Mtok), same CLI surface.
+    "claude_sonnet": "claude-sonnet-5-6",  # Sonnet 5.6 = current Sonnet tier (2026-12);
+                                           # same price as Sonnet 5.5 ($2/$10).
+    "claude_opus":   "claude-opus-5-6",    # Opus 5.6 = current Opus tier (2026-12);
+                                           # same price as Opus 5.5 ($4/$20 per Mtok).
 }
+# Claude drift-check 2026-12-23 (quarterly): claude-sonnet-5-6 / claude-opus-5-6 supersede the
+# 5.5 pair (claude-api skill, model table cached 2026-12-10; CLI 2.1.357, probed live in the
+# container). Without `#effort:` the CLI runs every current model at `medium`, Sonnet included —
+# tag `#effort:high` where depth matters.
 # Claude drift-check 2026-10-11 (monthly maintenance): claude-haiku-5-5 supersedes claude-haiku-4-5-20251001 (Anthropic deprecations page: retirement not sooner than 2026-10-15; in CLI 2.1.296 binary, probed live).
 # Claude drift-check 2026-10 (quarterly): claude-sonnet-5-5 supersedes claude-sonnet-5 (Claude Code 2.1.284).
 # Claude drift-check 2026-09-25 (monthly maintenance, claude-api skill + CLI 2.1.282 binary

@@ -2292,6 +2292,13 @@ def test_every_verify_site_restamps_on_failure():
     assert calls.count("_restamp_after_failed_verify") == 3, (
         calls.count("_restamp_after_failed_verify")
     )
+    # Each site hands over its own result text — the parallel one has no behavioural test.
+    reports = [
+        ast.unparse(kw.value) for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_verify_task_result"
+        for kw in n.keywords if kw.arg == "report"
+    ]
+    assert sorted(reports) == ["aggregated", "result.output", "tool_result.output"]
 
 
 # The neighbours above stub _verify_task_result itself. This one runs the REAL pin, the
@@ -2368,8 +2375,13 @@ def _reel_line(q_file):
 
 def test_provider_success_with_failing_verify_script_ends_red(tmp_path, monkeypatch):
     q_file, spans, notify_done = _real_verify_run(tmp_path, monkeypatch, writes_reels=False)
+    notify_error = Mock()
+    monkeypatch.setattr(orchestrator, "notify_error", notify_error)
     orchestrator.run_once()
 
+    alert = notify_error.call_args.args[2]  # finding first, then the task's own report
+    assert "fehlt: reel-k01" in alert.split("Bericht der Aufgabe:\n")[0], alert
+    assert alert.endswith("Bericht der Aufgabe:\nAlle drei Reels gerendert."), alert
     line = _reel_line(q_file)
     assert line.startswith("- [x]"), line
     assert "❌" in line and "✅" not in line, line

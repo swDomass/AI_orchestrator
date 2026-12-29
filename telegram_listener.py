@@ -879,7 +879,10 @@ class TelegramListener:
                 send_message(_KETTE_HELP)
                 return
             sub = ["start", "--fern", "--bericht-telegram", *options]
-            what, ack = "Kette", "🔄 Kette wird gestartet …"
+            what, ack = "Kette", (
+                "🔄 Kette wird gestartet – wartet erst, bis input/ eine Minute ruhig ist, "
+                "höchstens 7 Minuten …"
+            )
         paths = self._kette_paths()
         if paths is None:
             send_message(_KETTE_NOT_SET_UP)

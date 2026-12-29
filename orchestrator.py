@@ -1737,9 +1737,12 @@ class VerifyOutcome:
 
 
 def _verify_task_result(
-    task: str, cwd: str | None, provider_name: str, pin: VerifyPin | None = None
+    task: str, cwd: str | None, provider_name: str, pin: VerifyPin | None = None,
+    report: str | None = "",
 ) -> VerifyOutcome:
     """Run the task's ``#verify:`` script if it has one.
+
+    ``report`` is the task's own result text; a failed check sends it along with the alarm.
 
     A provider run can exit 0 with a well-formed result event and still have achieved
     nothing — the morning-brief died that way on 20., 24. and 25.07.2026 (with a healthy
@@ -1766,6 +1769,7 @@ def _verify_task_result(
             "#verify: ohne verwertbaren Skript-Pfad — der Post-Task-Check konnte nicht "
             "ausgeführt werden (Tag prüfen, `--lint-queue` meldet das als "
             "verify_without_path)",
+            report,
         )
 
     # Existence check BEFORE running anything: a script that resolves to nothing is a
@@ -1792,16 +1796,35 @@ def _verify_task_result(
 
     return _verify_failed(
         task, provider_name,
-        f"Verify fehlgeschlagen ({pin.script}): {detail or 'kein Output'}. "
-        f"Der Task meldete Erfolg, hat das erwartete Ergebnis aber nicht erzeugt "
-        f"— bitte manuell nachholen.",
+        f"Prüfung nach der Aufgabe gescheitert ({pin.script}): {detail or 'kein Output'}. "
+        f"Das erwartete Ergebnis ist nicht bestätigt – bitte ansehen.",
+        report,
     )
 
 
-def _verify_failed(task: str, provider_name: str, msg: str) -> VerifyOutcome:
+# Telegram rejects a message over 4096 characters, and the notifier cuts to 3500 bytes
+# BEFORE it escapes Markdown, which can double the text. Capped here the alarm still
+# arrives, and a long finding cannot push the report out. Log and note stay full.
+_ALARM_MAX = 1800
+_ALARM_REPORT_MAX = 1100
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + " … (gekürzt)"
+
+
+def _verify_failed(
+    task: str, provider_name: str, msg: str, report: str | None = ""
+) -> VerifyOutcome:
+    """Alarm for a failed check. Only the notification carries the task's report — the
+    log line and the note (which gets appended to that very report) stay without it."""
     print(f"  ⚠️  {msg}")
     append_log(msg)
-    notify_error(task, provider_name, msg)
+    report = (report or "").strip()
+    alert = _clip(msg, _ALARM_MAX - _ALARM_REPORT_MAX if report else _ALARM_MAX)
+    if report:
+        alert += f"\n\nBericht der Aufgabe:\n{_clip(report, _ALARM_REPORT_MAX)}"
+    notify_error(task, provider_name, alert)
     return VerifyOutcome(ok=False, note=f"\n\n[verify] {msg}")
 
 
@@ -2163,7 +2186,9 @@ def _execute_tool_task(
                     output_tokens=tool_result.output_tokens,
                 )
             # After finalization: a re-run on the next poll would otherwise alarm twice.
-            verify = _verify_task_result(task, cwd, provider_tool, pin=verify_pin)
+            verify = _verify_task_result(
+                task, cwd, provider_tool, pin=verify_pin, report=tool_result.output
+            )
             memory_module.store_result(
                 task, tool_result.output + verify.note, provider_tool, _tool_duration,
                 cwd=cwd, success=verify.ok,
@@ -2813,7 +2838,9 @@ def run_once(dry_run: bool = False, pause_event: threading.Event | None = None) 
                 # Only when every subtask succeeded: a partial run has already reported
                 # its own failure, and a verify alarm on top would just be noise.
                 verify = (
-                    _verify_task_result(task, cwd, provider_tag, pin=verify_pin)
+                    _verify_task_result(
+                        task, cwd, provider_tag, pin=verify_pin, report=aggregated
+                    )
                     if success_all else VerifyOutcome()
                 )
                 memory_module.store_result(
@@ -3365,7 +3392,9 @@ def run_once(dry_run: bool = False, pause_event: threading.Event | None = None) 
                     _span.emit()
                     return False
                 # After finalization: a re-run on the next poll would otherwise alarm twice.
-                verify = _verify_task_result(task, cwd, provider.name, pin=verify_pin)
+                verify = _verify_task_result(
+                    task, cwd, provider.name, pin=verify_pin, report=result.output
+                )
                 memory_module.store_result(
                     task, result.output + verify.note, provider.name, duration, cwd=cwd,
                     success=verify.ok,

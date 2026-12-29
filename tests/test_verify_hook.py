@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import notifier
 import orchestrator
 import queue_manager
 from path_map import parse_path_map
@@ -123,6 +124,84 @@ def test_failing_script_alarms_and_annotates_result(calls, tmp_path, monkeypatch
     assert len(calls["notify"]) == 1
     assert "Briefing-Block fehlt" in calls["notify"][0][2]
     assert len(calls["log"]) == 1
+
+
+_REPORT = "Falsches Kleid, abgebrochen."
+
+
+@pytest.mark.parametrize(
+    "task,report",
+    [
+        pytest.param("Task #verify:check.ps1", f"  {_REPORT}\n", id="script-failed"),
+        pytest.param("Task #verify:", _REPORT, id="tag-without-path"),
+        pytest.param("Task #verify:check.ps1", "", id="empty-report"),
+        pytest.param("Task #verify:check.ps1", None, id="no-report"),
+    ],
+)
+def test_alarm_carries_the_report_after_the_finding(calls, tmp_path, monkeypatch, task, report):
+    (tmp_path / "check.ps1").write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        orchestrator, "_run_verify_script", lambda script, cwd, pin=None: (False, "Block fehlt")
+    )
+
+    outcome = orchestrator._verify_task_result(task, str(tmp_path), "claude", report=report)
+
+    finding = calls["log"][0]  # log and note stay without the report
+    expected = f"{finding}\n\nBericht der Aufgabe:\n{_REPORT}" if report else finding
+    assert calls["notify"][0][2] == expected
+    assert outcome.note == f"\n\n[verify] {finding}"
+    assert _REPORT not in finding and "meldete Erfolg" not in finding
+
+
+@pytest.mark.parametrize(
+    "piece", ["[a](b) ", "C:\\\\a_b\\\\", "[[[[", "Text äöü "], ids=["links", "paths", "brackets", "prose"]
+)
+@pytest.mark.parametrize("with_report", [True, False], ids=["report", "no-report"])
+def test_a_long_finding_or_report_never_costs_the_alarm(monkeypatch, piece, with_report):
+    """Telegram refuses more than 4096 characters; then the finding would be lost too."""
+    sent = []
+    monkeypatch.setattr(notifier, "NOTIFY_ON_ERROR", True)
+    monkeypatch.setattr(notifier, "_send", lambda text: sent.append(text) or True)
+    monkeypatch.setattr(orchestrator, "append_log", lambda msg: None)
+    monkeypatch.setattr(orchestrator, "notify_error", notifier.notify_error)
+
+    finding = "Block fehlt. " + piece * 1000
+    outcome = orchestrator._verify_failed("Aufgabe " * 100, "claude", finding, piece * 3000 * with_report)
+
+    assert "Block fehlt" in sent[0] and ("Bericht der Aufgabe" in sent[0]) == with_report
+    assert sent[0].count("gekürzt") == 1 + with_report
+    assert len(sent[0]) <= 4096
+    assert outcome.note.endswith(finding)  # only the message is shortened
+
+
+def test_tool_path_sends_the_tool_report_with_the_alarm(calls, monkeypatch, tmp_path):
+    (tmp_path / "check.ps1").write_text("", encoding="utf-8")
+    tool = SimpleNamespace(
+        name="dummy", description="d", read_only=True,
+        run=lambda *a, **kw: SimpleNamespace(
+            success=True, output=_REPORT, iterations=1, error="", error_code="",
+            retryable=False, input_tokens=1, output_tokens=1,
+            cache_creation_input_tokens=0, cache_read_input_tokens=0,
+        ),
+    )
+    monkeypatch.setattr(orchestrator, "get_tool", lambda name: tool)
+    for name in (
+        "load_skill", "_snapshot_dir", "_get_change_summary", "report_estimated_usage",
+        "_restamp_after_failed_verify",
+    ):
+        monkeypatch.setattr(orchestrator, name, lambda *a, **kw: None)
+    monkeypatch.setattr(orchestrator, "estimate_task_usage_pct", lambda *a, **kw: 0.0)
+    monkeypatch.setattr(orchestrator, "_finalize_task_with_result_checked", lambda *a, **kw: True)
+    monkeypatch.setattr(orchestrator.memory_module, "store_result", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        orchestrator, "_run_verify_script", lambda script, cwd, pin=None: (False, "Block fehlt")
+    )
+
+    orchestrator._execute_tool_task(
+        "Task #verify:check.ps1", "dummy", SimpleNamespace(name="claude"), str(tmp_path),
+    )
+
+    assert [n[2].endswith(f"Bericht der Aufgabe:\n{_REPORT}") for n in calls["notify"]] == [True]
 
 
 def test_failed_verify_never_touches_the_queue(calls, tmp_path, monkeypatch):
